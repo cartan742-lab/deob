@@ -1,0 +1,13 @@
+{
+  "version": 2,
+  "dgSpecHash": "jhSrxNaqOfg=",
+  "success": true,
+  "projectFilePath": "C:\\Users\\Sandr\\OneDrive\\Desktop\\OmniDBF\\deobfuscators\\MoonsecDeobf\\MoonsecDeobfuscator.csproj",
+  "expectedPackageFiles": [
+    "C:\\Users\\Sandr\\.nuget\\packages\\antlr4.runtime.standard\\4.13.1\\antlr4.runtime.standard.4.13.1.nupkg.sha512",
+    "C:\\Users\\Sandr\\.nuget\\packages\\keralua\\1.4.7\\keralua.1.4.7.nupkg.sha512",
+    "C:\\Users\\Sandr\\.nuget\\packages\\nlua\\1.7.6\\nlua.1.7.6.nupkg.sha512",
+    "C:\\Users\\Sandr\\.nuget\\packages\\quikgraph\\2.5.0\\quikgraph.2.5.0.nupkg.sha512"
+  ],
+  "logs": []
+}
