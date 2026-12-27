@@ -1,0 +1,510 @@
+-- Tree interpreter for the format's serialized AST, in plain Lua 5.4.
+-- Reads the decrypted AST bytes and a constant table, then runs the top-level
+-- block the way the loader's own l/d pair does: statements execute in order,
+-- expressions evaluate against a scope chain that falls back to globals.
+--
+--   lua interp.lua ast.bin consts.lua
+--
+-- The node numbering is the format's: statements 1..15, expressions 20..34.
+
+-- Lua 5.4 dropped the bit32 library; the format's programs call bit32.bxor
+if not bit32 then
+  bit32 = {bxor = function(a, b) return (a ~ b) & 0xFFFFFFFF end}
+end
+
+local ast_path, const_path = arg[1], arg[2]
+assert(ast_path and const_path, 'usage: lua interp.lua ast.bin consts.lua')
+
+local fh = assert(io.open(ast_path, 'rb'))
+local data = fh:read('a')
+fh:close()
+local consts = assert(loadfile(const_path))()
+
+local pos = 1
+local u8, u32, block, stmt, expr, lhs
+
+function u8()
+  local v = data:byte(pos)
+  pos = pos + 1
+  return v
+end
+
+function u32()
+  local b1, b2, b3, b4 = data:byte(pos, pos + 3)
+  pos = pos + 4
+  return b1 + b2 * 256 + b3 * 65536 + b4 * 16777216
+end
+
+local function u8list()
+  local n = u8()
+  local t = {}
+  for i = 1, n do t[i] = u32() end
+  return t
+end
+
+function block()
+  local n = u32()
+  local t = {}
+  for i = 1, n do t[i] = stmt() end
+  return t
+end
+
+function lhs()
+  local k = u8()
+  if k == 1 then return {k = 1, a = u32()} end
+  if k == 2 then return {k = 2, a = expr(), b = u32()} end
+  return {k = 3, a = expr(), b = expr()}
+end
+
+-- the statement reader needs the two count bytes in order: names then exprs
+function stmt()
+  local k = u8()
+  if k == 1 then
+    local names = u8list()
+    local n = u8()
+    local exprs = {}
+    for i = 1, n do exprs[i] = expr() end
+    return {k = 1, names = names, exprs = exprs}
+  elseif k == 2 then
+    local targets = {}
+    local nt = u8()
+    for i = 1, nt do targets[i] = lhs() end
+    local n = u8()
+    local exprs = {}
+    for i = 1, n do exprs[i] = expr() end
+    return {k = 2, targets = targets, exprs = exprs}
+  elseif k == 3 then
+    local op = u8()
+    local target = lhs()
+    local value = expr()
+    return {k = 3, op = op, target = target, value = value}
+  elseif k == 4 then
+    local path = u8()
+    local target = (path == 1) and u32() or lhs()
+    local params = u8list()
+    local vararg = u8() == 1
+    local body = block()
+    return {k = 4, path = path, target = target, params = params, vararg = vararg, body = body}
+  elseif k == 5 then
+    local branches = {}
+    local n = u8()
+    for i = 1, n do
+      local cond = expr()
+      local body = block()
+      branches[i] = {cond = cond, body = body}
+    end
+    local alt = (u8() == 1) and block() or nil
+    return {k = 5, branches = branches, alt = alt}
+  elseif k == 6 then
+    local cond = expr()
+    local body = block()
+    return {k = 6, cond = cond, body = body}
+  elseif k == 7 then
+    local body = block()
+    local cond = expr()
+    return {k = 7, body = body, cond = cond}
+  elseif k == 8 then
+    local var = u32()
+    local start = expr()
+    local limit = expr()
+    local step = (u8() == 1) and expr() or nil
+    local body = block()
+    return {k = 8, var = var, start = start, limit = limit, step = step, body = body}
+  elseif k == 9 then
+    local vars = u8list()
+    local n = u8()
+    local iters = {}
+    for i = 1, n do iters[i] = expr() end
+    local body = block()
+    return {k = 9, vars = vars, iters = iters, body = body}
+  elseif k == 10 then
+    local n = u8()
+    local exprs = {}
+    for i = 1, n do exprs[i] = expr() end
+    return {k = 10, exprs = exprs}
+  elseif k == 11 then
+    return {k = 11}
+  elseif k == 12 then
+    return {k = 12}
+  elseif k == 13 then
+    return {k = 13, body = block()}
+  elseif k == 14 then
+    return {k = 14, value = expr()}
+  elseif k == 15 then
+    return {k = 15, value = u32()}
+  end
+  error('unknown statement tag ' .. tostring(k))
+end
+
+function expr()
+  local k = u8()
+  if k == 20 then return {k = 20}
+  elseif k == 21 then return {k = 21, v = u8() == 1}
+  elseif k == 22 then return {k = 22}
+  elseif k == 23 then return {k = 23, i = u32()}
+  elseif k == 24 then return {k = 24, i = u32()}
+  elseif k == 25 then local op = u8(); return {k = 25, op = op, a = expr()}
+  elseif k == 26 then local op = u8(); local a = expr(); return {k = 26, op = op, a = a, b = expr()}
+  elseif k == 27 then
+    local n = u8()
+    local branches = {}
+    for i = 1, n do
+      local cond = expr()
+      local value = expr()
+      branches[i] = {cond = cond, value = value}
+    end
+    return {k = 27, branches = branches, alt = expr()}
+  elseif k == 28 then
+    local params = u8list()
+    local vararg = u8() == 1
+    local body = block()
+    return {k = 28, params = params, vararg = vararg, body = body}
+  elseif k == 29 then
+    local n = u32()
+    local fields = {}
+    for i = 1, n do
+      local ft = u8()
+      if ft == 1 then
+        fields[i] = {t = 1, v = expr()}
+      elseif ft == 2 then
+        local key = u32()
+        fields[i] = {t = 2, key = key, v = expr()}
+      else
+        local key = expr()
+        fields[i] = {t = 3, key = key, v = expr()}
+      end
+    end
+    return {k = 29, fields = fields}
+  elseif k == 30 then local a = expr(); return {k = 30, a = a, key = u32()}
+  elseif k == 31 then local a = expr(); return {k = 31, a = a, key = expr()}
+  elseif k == 32 then
+    local callee = expr()
+    local n = u8()
+    local args = {}
+    for i = 1, n do args[i] = expr() end
+    return {k = 32, callee = callee, args = args}
+  elseif k == 33 then
+    local recv = expr()
+    local method = u32()
+    local n = u8()
+    local args = {}
+    for i = 1, n do args[i] = expr() end
+    return {k = 33, recv = recv, method = method, args = args}
+  elseif k == 34 then
+    return {k = 34, a = expr()}
+  end
+  error('unknown expression tag ' .. tostring(k))
+end
+
+-- ---- evaluation ------------------------------------------------------------
+
+local GLOBALS = setmetatable({}, {__index = _G})
+for idx, value in pairs(consts) do
+  if type(value) == 'string' and _G[value] ~= nil then GLOBALS[idx] = _G[value] end
+end
+
+local UNOP = {
+  [1] = function(a) return not a end,
+  [2] = function(a) return -a end,
+  [3] = function(a) return #a end,
+}
+local BINOP = {
+  [1] = function(a, b) return a + b end,
+  [2] = function(a, b) return a - b end,
+  [3] = function(a, b) return a * b end,
+  [4] = function(a, b) return a / b end,
+  [5] = function(a, b) return a // b end,
+  [6] = function(a, b) return a % b end,
+  [7] = function(a, b) return a ^ b end,
+  [8] = function(a, b) return a .. b end,
+  [9] = function(a, b) return a == b end,
+  [10] = function(a, b) return a ~= b end,
+  [11] = function(a, b) return a < b end,
+  [12] = function(a, b) return a <= b end,
+  [13] = function(a, b) return a > b end,
+  [14] = function(a, b) return a >= b end,
+  [15] = function(a, b) return a and b end,
+  [16] = function(a, b) return a or b end,
+}
+
+local function newenv(parent)
+  return {vars = {}, parent = parent}
+end
+
+local function lookup(env, idx)
+  local e = env
+  while e do
+    local v = e.vars[idx]
+    if v ~= nil then return v end
+    e = e.parent
+  end
+  return GLOBALS[idx]
+end
+
+local function store(env, idx, value)
+  local e = env
+  while e do
+    if e.vars[idx] ~= nil then e.vars[idx] = value; return end
+    e = e.parent
+  end
+  GLOBALS[idx] = value
+end
+
+local eval, exec, call
+
+local function varargs_of(env)
+  local e = env
+  while e do
+    if e.varargs then return e.varargs end
+    e = e.parent
+  end
+  return {}
+end
+
+local function evalargs(env, nodes)
+  -- returns the values and their count: a table cannot carry trailing nils
+  local out, n = {}, 0
+  for i = 1, #nodes do
+    local node = nodes[i]
+    if node.k == 22 and i == #nodes then
+      local vs = varargs_of(env)
+      for j = 1, #vs do n = n + 1; out[n] = vs[j] end
+    else
+      n = n + 1
+      out[n] = eval(env, node)
+    end
+  end
+  return out, n
+end
+
+function eval(env, e)
+  local k = e.k
+  if k == 20 then return nil
+  elseif k == 21 then return e.v
+  elseif k == 22 then return (varargs_of(env))[1]
+  elseif k == 23 then return consts[e.i]
+  elseif k == 24 then return lookup(env, e.i)
+  elseif k == 25 then return UNOP[e.op](eval(env, e.a))
+  elseif k == 26 then
+    local a = eval(env, e.a)
+    local b = eval(env, e.b)
+    return BINOP[e.op](a, b)
+  elseif k == 27 then
+    for _, br in ipairs(e.branches) do
+      if eval(env, br.cond) then return eval(env, br.value) end
+    end
+    return eval(env, e.alt)
+  elseif k == 28 then
+    local captured = env
+    local fn = {params = e.params, vararg = e.vararg, body = e.body, env = captured}
+    return function(...)
+      return call(fn, {...})
+    end
+  elseif k == 29 then
+    local t = {}
+    local n = 0
+    for _, field in ipairs(e.fields) do
+      if field.t == 1 then
+        n = n + 1
+        t[n] = eval(env, field.v)
+      elseif field.t == 2 then
+        t[consts[field.key]] = eval(env, field.v)
+      else
+        t[eval(env, field.key)] = eval(env, field.v)
+      end
+    end
+    return t
+  elseif k == 30 then
+    local t = eval(env, e.a)
+    return t[consts[e.key]]
+  elseif k == 31 then
+    local t = eval(env, e.a)
+    return t[eval(env, e.key)]
+  elseif k == 32 then
+    local fn = eval(env, e.callee)
+    if fn == nil then
+      local c = e.callee
+      error('nil callee: tag ' .. tostring(c.k) .. ' const ' .. tostring(c.i)
+            .. ' name ' .. tostring(consts[c.i]))
+    end
+    local args, n = evalargs(env, e.args)
+    return fn(table.unpack(args, 1, n))
+  elseif k == 33 then
+    local recv = eval(env, e.recv)
+    local fn = recv[consts[e.method]]
+    local args, n = evalargs(env, e.args)
+    return fn(recv, table.unpack(args, 1, n))
+  elseif k == 34 then
+    return eval(env, e.a)
+  end
+  error('cannot evaluate tag ' .. tostring(k))
+end
+
+function call(fn, args)
+  if type(fn) == 'function' and not fn.params then
+    return fn(table.unpack(args))
+  end
+  local env = newenv(fn.env)
+  for i, p in ipairs(fn.params) do env.vars[p] = args[i] end
+  if fn.vararg then
+    local vs = {}
+    for i = #fn.params + 1, #args do vs[#vs + 1] = args[i] end
+    env.varargs = vs
+  end
+  local result = exec(fn.body, env)
+  if result and result.kind == 'return' then
+    if result.n == 1 then return result.values[1] end
+    return table.unpack(result.values, 1, result.n or #result.values)
+  end
+end
+
+local function assign(env, target, value)
+  if target.k == 1 then
+    store(env, target.a, value)
+  elseif target.k == 2 then
+    local t = eval(env, target.a)
+    t[consts[target.b]] = value
+  else
+    local t = eval(env, target.a)
+    t[eval(env, target.b)] = value
+  end
+end
+
+function exec(body, env)
+  for _, s in ipairs(body) do
+    local k = s.k
+    if k == 1 then
+      -- evaluate each initialiser once, in order, and let the last one spread
+      -- its multiple results across the remaining names; a false value must
+      -- stay false, so it is never routed through `and`/`or`
+      local vals, n = {}, 0
+      for i = 1, #s.exprs do
+        local ex = s.exprs[i]
+        if i == #s.exprs then
+          local pack = table.pack(eval(env, ex))
+          for j = 1, pack.n do n = n + 1; vals[n] = pack[j] end
+        else
+          n = n + 1; vals[n] = eval(env, ex)
+        end
+      end
+      for i, name in ipairs(s.names) do env.vars[name] = vals[i] end
+    elseif k == 2 then
+      local values = evalargs(env, s.exprs)
+      for i, target in ipairs(s.targets) do assign(env, target, values[i]) end
+    elseif k == 3 then
+      -- compound assignment: read the target, apply the operator, write it back
+      local cur
+      if s.target.k == 1 then cur = lookup(env, s.target.a)
+      elseif s.target.k == 2 then cur = eval(env, s.target.a)[consts[s.target.b]]
+      else cur = eval(env, s.target.a)[eval(env, s.target.b)] end
+      assign(env, s.target, BINOP[s.op](cur, eval(env, s.value)))
+    elseif k == 4 then
+      local fn = {params = s.params, vararg = s.vararg, body = s.body, env = env}
+      local closure = function(...) return call(fn, {...}) end
+      if s.path == 1 then
+        env.vars[s.target] = closure
+      else
+        assign(env, s.target, closure)
+      end
+    elseif k == 5 then
+      local done = false
+      for _, br in ipairs(s.branches) do
+        if eval(env, br.cond) then
+          local r = exec(br.body, newenv(env))
+          if r then return r end
+          done = true
+          break
+        end
+      end
+      if not done and s.alt then
+        local r = exec(s.alt, newenv(env))
+        if r then return r end
+      end
+    elseif k == 6 then
+      while eval(env, s.cond) do
+        local r = exec(s.body, newenv(env))
+        if r then
+          if r.kind == 'break' then break end
+          return r
+        end
+      end
+    elseif k == 7 then
+      repeat
+        local r = exec(s.body, newenv(env))
+        if r then
+          if r.kind == 'break' then break end
+          return r
+        end
+      until eval(env, s.cond)
+    elseif k == 8 then
+      local from = eval(env, s.start)
+      local to = eval(env, s.limit)
+      local step = s.step and eval(env, s.step) or 1
+      local i = from
+      while (step > 0 and i <= to) or (step < 0 and i >= to) do
+        local inner = newenv(env)
+        inner.vars[s.var] = i
+        local r = exec(s.body, inner)
+        if r then
+          if r.kind == 'break' then break end
+          return r
+        end
+        i = i + step
+      end
+    elseif k == 9 then
+      -- the iterator triple comes from the last expression's full results
+      local fn, state, control
+      local vals, n = {}, 0
+      for i = 1, #s.iters do
+        local ex = s.iters[i]
+        if i == #s.iters then
+          local pack = table.pack(eval(env, ex))
+          for j = 1, pack.n do n = n + 1; vals[n] = pack[j] end
+        else
+          n = n + 1; vals[n] = eval(env, ex)
+        end
+      end
+      fn, state, control = vals[1], vals[2], vals[3]
+      while true do
+        local values = {fn(state, control)}
+        if values[1] == nil then break end
+        control = values[1]
+        local inner = newenv(env)
+        for i, name in ipairs(s.vars) do inner.vars[name] = values[i] end
+        local r = exec(s.body, inner)
+        if r then
+          if r.kind == 'break' then break end
+          return r
+        end
+      end
+    elseif k == 10 then
+      local values, n = evalargs(env, s.exprs)
+      return {kind = 'return', values = values, n = n}
+    elseif k == 11 then
+      return {kind = 'break'}
+    elseif k == 13 then
+      local r = exec(s.body, newenv(env))
+      if r then return r end
+    elseif k == 14 then
+      return {kind = 'return', values = {eval(env, s.value)}}
+    elseif k == 15 then
+      return {kind = 'return', values = {consts[s.value]}}
+    else
+      error('cannot execute tag ' .. tostring(k))
+    end
+  end
+end
+
+-- ---- run -------------------------------------------------------------------
+
+-- the loader's own l/d pair runs the top-level block in the global scope
+local top = block()
+local root = newenv(nil)
+root.varargs = {}
+local result = exec(top, root)
+if result and result.kind == 'return' then
+  local n = result.n or #result.values
+  if n > 0 and result.values[1] ~= nil then
+    print(table.unpack(result.values, 1, n))
+  end
+end
