@@ -1,0 +1,4 @@
+import { chromium } from 'playwright';
+const browser=await chromium.launch({headless:true});const page=await browser.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
+await page.goto('http://127.0.0.1:8000',{waitUntil:'load'});await page.setInputFiles('#file','/home/user/uploads/updated/MHU1eVW4.luau');await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('Loaded'));
+await page.check('#include-anti');await page.click('#run');await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('Static recovery complete'),null,{timeout:30000});const out=await page.locator('#output').textContent();if(!out.startsWith('print("hi")\n\n-- Dexfuscator v1.0.3 anti-tamper extraction'))throw new Error('opt-in output mismatch');if(!out.includes('__dexInstallRestrictedLoader'))throw new Error('missing anti');console.log(JSON.stringify({ok:true,bytes:out.length,errors}));await browser.close();
