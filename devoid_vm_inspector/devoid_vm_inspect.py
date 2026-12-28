@@ -66,10 +66,10 @@ def zcw1(index: int, seed_i: int, seed_w: int) -> int:
     i = index
     h = u32(seed_i ^ i)
     h = u32(h + rol32(seed_w, i & 31))
-    h = u32(h ^ (h >> 13))
+    h = u32(h ^ rol32(h, 13))
     h = u32(h + (seed_i ^ ((i << 7) & MASK32)))
     h = u32(h ^ (h >> 15))
-    h = u32(h + (seed_w ^ (i >> 3)))
+    h = u32(h + (seed_w ^ ((i << 3) & MASK32)))
     return (h ^ (h >> 8) ^ (h >> 16)) & 0xFF
 
 
