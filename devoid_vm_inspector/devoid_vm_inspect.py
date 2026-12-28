@@ -34,8 +34,8 @@ def rol32(value: int, count: int) -> int:
 def h9mi(seed: int, data: bytes) -> int:
     h = seed & MASK32
     for byte in data:
-        h = u32(h ^ byte)
-        h = u32(h + rol32(h, 7))
+        previous = h
+        h = u32((previous ^ byte) + rol32(previous, 7))
         h = u32(h ^ (h >> 11))
     return h
 
