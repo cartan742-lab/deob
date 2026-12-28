@@ -53,7 +53,7 @@ def zcw1(index: int, seed_i: int, seed_w: int) -> int:
 
 def extract_blob(source: str) -> bytes:
     # The payload is passed as a quoted literal to the local _DV8Z decoder.
-    matches = re.findall(r'_DV8Z\s*\(\s*"([A-Za-z0-9+/=\\s]+)"\s*\)', source)
+    matches = re.findall(r'_DV8Z\s*\(\s*"([A-Za-z0-9+/=]+)"\s*\)', source)
     if not matches:
         raise ValueError('Could not find a Base64 string passed to _DV8Z("...").')
     # Select the longest candidate to avoid unrelated short calls.
