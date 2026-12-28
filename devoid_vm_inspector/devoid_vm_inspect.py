@@ -220,7 +220,7 @@ def parse_container(blob: bytes) -> tuple[dict[str, Any], list[Prototype]]:
             else:
                 length = reader.read_u32()
                 offset = reader.pos
-                reader.pos += length
+                reader.pos = offset + length
             if reader.pos > len(blob):
                 raise ValueError("Constant data extends beyond the container.")
             value = decode_constant(
