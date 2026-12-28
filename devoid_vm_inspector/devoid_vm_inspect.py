@@ -35,7 +35,7 @@ def h9mi(seed: int, data: bytes) -> int:
     h = seed & MASK32
     for byte in data:
         h = u32(h ^ byte)
-        h = u32(h + (h >> 7))
+        h = u32(h + rol32(h, 7))
         h = u32(h ^ (h >> 11))
     return h
 
